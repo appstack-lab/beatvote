@@ -1,7 +1,8 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import type { PublicWish, SessionState, Track, Wish } from '../../shared/src/types';
+import type { PublicWish, RemoteAction, SessionState, Track, Wish } from '../../shared/src/types';
 import { decideNext } from './dj/decide';
 import { fitsEra } from './dj/era';
+import { sameSong } from './dj/sameSong';
 import { DECADES, isPinned, matchesPin, type Pin } from '../../shared/src/era';
 import { GENRE_NAMES } from '../../shared/src/genres';
 import { normalizeGenre, phaseStyle, styleOf, UNKNOWN_GENRE } from './dj/genre';
@@ -26,6 +27,17 @@ const GENRE_RETRY_DELAYS_MS = [30_000, 2 * 60_000, 10 * 60_000];
 const HISTORY_IN_STATE = 20;
 /** Sessions idle for longer than this are not restored after a restart. */
 const MAX_IDLE_MS = 24 * 60 * 60_000;
+/** The host page reports its player every 10 s; older reports mean the page is closed. */
+const HOST_PLAYER_STALE_MS = 25_000;
+
+/** What the host page's player is doing, as it last reported. */
+export interface HostPlayer {
+  /** The DJ is on (playing, or waiting for a track). */
+  running: boolean;
+  paused: boolean;
+  /** Start can be pressed. */
+  canStart: boolean;
+}
 
 /** Everything needed to continue a party after a restart. The Spotify token is not stored. */
 interface SessionSnapshot {
@@ -79,6 +91,10 @@ export class Session {
   private pinnedDecade: number | null = null;
   /** Open guest page connections per guest ID; only these guests count for skip votes. */
   private guestsOnline = new Map<string, number>();
+  private hostPlayer: (HostPlayer & { at: number }) | null = null;
+  private remote: SessionState['remote'] = null;
+  /** Volume before muting from the tray; null while not muted that way. */
+  private unmutedVolume: number | null = null;
 
   constructor(code: string, private provider: MusicProvider, hostKey = randomBytes(16).toString('hex')) {
     this.code = code;
@@ -172,6 +188,50 @@ export class Session {
       pin: this.pin(),
       upNext: (this.manualNext() ?? this.decide(now).wish)?.id ?? null,
       manualOrder: manual !== null,
+      remote: this.remote,
+    };
+  }
+
+  reportHostPlayer(player: HostPlayer, now = Date.now()): void {
+    this.hostPlayer = { ...player, at: now };
+  }
+
+  /** The host page's player, unless the page has stopped reporting (closed). */
+  hostPlayerStatus(now = Date.now()): (HostPlayer & { at: number }) | null {
+    return this.hostPlayer && now - this.hostPlayer.at < HOST_PLAYER_STALE_MS ? this.hostPlayer : null;
+  }
+
+  /** Passes a tray command to the host page, which runs the player. */
+  sendRemote(action: RemoteAction): void {
+    const now = Date.now();
+    this.remote = { action, at: Math.max(now, (this.remote?.at ?? 0) + 1) };
+    this.notify();
+  }
+
+  /** Mute from the tray: volume 0, and back to the previous volume afterwards. */
+  setMuted(muted: boolean): void {
+    if (muted === (this.volume === 0)) return;
+    if (muted) {
+      this.unmutedVolume = this.volume;
+      this.volume = 0;
+    } else {
+      this.volume = this.unmutedVolume || DEFAULT_VOLUME;
+      this.unmutedVolume = null;
+    }
+    this.emit();
+  }
+
+  /** For the desktop tray menu. */
+  remoteStatus(now = Date.now()) {
+    const np = this.nowPlaying;
+    const player = this.hostPlayerStatus(now);
+    return {
+      code: this.code,
+      running: player?.running ?? false,
+      paused: player?.paused ?? false,
+      canStart: player?.canStart ?? false,
+      muted: this.volume === 0,
+      track: np ? `${np.track.artists} – ${np.track.name}` : null,
     };
   }
 
@@ -247,23 +307,30 @@ export class Session {
 
   /** `unlimited` is for the host, who may queue as many requests as they like. */
   async addWish(guestId: string, track: Track, unlimited = false): Promise<void> {
-    const existing = this.wishes.find((w) => w.track.id === track.id);
-    if (existing) {
-      if (!existing.voters.includes(guestId)) existing.voters.push(guestId);
-      return this.emit();
-    }
+    if (this.voteForSameSong(guestId, track)) return;
     const open = this.wishes.filter((w) => w.voters[0] === guestId).length;
     if (!unlimited && open >= MAX_OPEN_WISHES_PER_GUEST) {
       throw new HttpError(429, `At most ${MAX_OPEN_WISHES_PER_GUEST} open requests per person`);
     }
-    if (this.nowPlaying?.track.id === track.id) {
+    if (this.nowPlaying && sameSong(this.nowPlaying.track, track)) {
       throw new HttpError(409, 'This song is playing right now');
     }
     const genre = await this.genreOf(track);
+    // The genre lookup can take seconds (MusicBrainz queue); someone may have requested the song meanwhile.
+    if (this.voteForSameSong(guestId, track)) return;
     const id = randomUUID();
     this.wishes.push({ id, track, genre, voters: [guestId], addedAt: Date.now() });
     if (genre === UNKNOWN_GENRE) this.retryGenre(id);
     this.emit();
+  }
+
+  /** A request for a song that is already on the list (any version of it) counts as a vote for it. */
+  private voteForSameSong(guestId: string, track: Track): boolean {
+    const existing = this.wishes.find((w) => sameSong(w.track, track));
+    if (!existing) return false;
+    if (!existing.voters.includes(guestId)) existing.voters.push(guestId);
+    this.emit();
+    return true;
   }
 
   /**
@@ -373,14 +440,15 @@ export class Session {
     const manual = this.manualNext();
     if (manual) {
       this.wishes = this.wishes.filter((w) => w.id !== manual.id);
-      return this.playNow(manual.track, manual.genre);
+      return this.playNow(manual.track, manual.genre, manual.voters[0]);
     }
     const decision = this.decide(now);
 
     if (decision.wish && decision.genre) {
       this.wishes = this.wishes.filter((w) => w.id !== decision.wish!.id);
       const switched = decision.switched || decision.genre !== this.currentGenre;
-      return this.play(decision.wish.track, decision.genre, switched, false, now, decision.switched ? decision.era : null);
+      const era = decision.switched ? decision.era : null;
+      return this.play(decision.wish.track, decision.genre, switched, false, now, era, decision.wish.voters[0]);
     }
     if (decision.genre === null && !pinned) return null;
 
@@ -464,26 +532,38 @@ export class Session {
     const wish = this.wishes.find((w) => w.id === wishId);
     if (!wish) throw new HttpError(404, 'Request not found');
     this.wishes = this.wishes.filter((w) => w.id !== wishId);
-    return this.playNow(wish.track, wish.genre);
+    return this.playNow(wish.track, wish.genre, wish.voters[0]);
   }
 
   /** Host override: plays a track the host searched for right away; a matching request is used up. */
   async playTrack(track: Track): Promise<{ track: Track; genre: string }> {
     const genre = await this.genreOf(track).catch(() => UNKNOWN_GENRE);
-    this.wishes = this.wishes.filter((w) => w.track.id !== track.id);
-    return this.playNow(track, genre);
+    const request = this.wishes.find((w) => sameSong(w.track, track));
+    this.wishes = this.wishes.filter((w) => !sameSong(w.track, track));
+    return this.playNow(track, genre, request?.voters[0]);
   }
 
-  private playNow(track: Track, genre: string) {
+  private playNow(track: Track, genre: string, requestedBy?: string) {
     // An unknown genre says nothing about the crowd, so it does not move the DJ off the current phase.
     const fits = genre === this.currentGenre && fitsEra(track.year, this.currentEra, DEFAULT_CONFIG.eraWindowYears);
     // While the host has fixed a genre/decade, a manual pick does not move the phase either.
     const switched = genre !== UNKNOWN_GENRE && !fits && !isPinned(this.pin());
-    return this.play(track, genre, switched, false, Date.now(), track.year ?? null);
+    return this.play(track, genre, switched, false, Date.now(), track.year ?? null, requestedBy);
   }
 
-  /** `era` is the reference year for a new phase; it falls back to the track's own year. */
-  private play(track: Track, genre: string, switched: boolean, auto: boolean, now: number, era: number | null = null) {
+  /**
+   * `era` is the reference year for a new phase; it falls back to the track's own year. `requestedBy` is who made the
+   * request being played (the guest page frames its own songs in the history).
+   */
+  private play(
+    track: Track,
+    genre: string,
+    switched: boolean,
+    auto: boolean,
+    now: number,
+    era: number | null = null,
+    requestedBy?: string,
+  ) {
     if (switched) {
       const toEra = era ?? track.year ?? null;
       this.lastSwitch = { from: this.currentGenre, to: genre, at: now, fromEra: this.currentEra, toEra };
@@ -502,7 +582,7 @@ export class Session {
     const previous = this.history.at(-1);
     if (previous && this.nowPlaying?.skipRequested) previous.skipped = true;
     this.nowPlaying = { track, genre, startedAt: now, auto };
-    this.history.push({ track, genre, playedAt: now, auto });
+    this.history.push({ track, genre, playedAt: now, auto, ...(requestedBy && { requestedBy }) });
     this.emit();
     return { track, genre };
   }
@@ -554,6 +634,16 @@ export function createSession(provider: MusicProvider, prev?: { code?: unknown; 
   sessions.set(code, s);
   saveSessions();
   return s;
+}
+
+/** The party whose host page reported its player most recently, if that page is still open. */
+export function activeHostSession(now = Date.now()): Session | null {
+  let best: Session | null = null;
+  for (const s of sessions.values()) {
+    const at = s.hostPlayerStatus(now)?.at;
+    if (at !== undefined && at > (best?.hostPlayerStatus(now)?.at ?? -1)) best = s;
+  }
+  return best;
 }
 
 export function getSession(code: string): Session {

@@ -1,0 +1,29 @@
+BeatVote
+Copyright (C) 2026 appstack-lab
+https://github.com/appstack-lab/beatvote
+
+BeatVote is free software: you can redistribute it and/or modify it under the terms of the GNU General Public
+License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any
+later version (see LICENSE). It comes without any warranty.
+
+Additional terms under section 7 of the GNU General Public License, version 3
+------------------------------------------------------------------------------
+
+These terms apply to BeatVote and to every work based on it. Anyone who conveys BeatVote or a modified version of
+it must keep this file with it.
+
+1. Attribution (section 7(b)). BeatVote shows Appropriate Legal Notices in its user interface (the line at the
+   bottom of the host page and the guest page). Every copy and every modified version must keep showing such a
+   notice wherever the original shows it, and it must include the attribution "Based on BeatVote by appstack-lab"
+   (unmodified copies may keep the original wording) together with a link to
+   https://github.com/appstack-lab/beatvote. Wording and look may change as long as the attribution stays
+   clearly visible.
+
+2. Origin (section 7(c)). Misrepresenting the origin of BeatVote is not permitted, for example presenting it or a
+   modified version as one's own original work. Modified versions must be marked in reasonable ways as different
+   from the original version.
+
+3. Name and logo (section 7(e)). This license grants no rights under trademark law to use the name "BeatVote" or
+   the BeatVote logo (web/public/icon.svg, the files in mobile/resources/, and the icons, banners and splash
+   screens made from them), except to state the origin of a work as required by term 1 and to describe it
+   accurately. A modified version that is conveyed must use a different name and logo.

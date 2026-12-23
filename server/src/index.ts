@@ -1,13 +1,15 @@
 import websocket from '@fastify/websocket';
-import Fastify from 'fastify';
+import Fastify, { type FastifyRequest } from 'fastify';
 import { createSocket } from 'node:dgram';
 import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import { networkInterfaces } from 'node:os';
 import { extname, join, resolve, sep } from 'node:path';
-import type { Track } from '../../shared/src/types';
+import type { RemoteAction, Track } from '../../shared/src/types';
 import { spotify } from './providers/spotify/client';
-import { createSession, getSession, HttpError, restoreSessions } from './session';
+import { fromHostDevice } from './hostDevice';
+import { activeHostSession, createSession, getSession, HttpError, restoreSessions } from './session';
+import { readSettings, writeSettings } from './store';
 
 const restored = restoreSessions(spotify);
 if (restored) console.log(`restored ${restored} session(s) from disk`);
@@ -59,6 +61,51 @@ app.get('/api/info', async () => {
       // Docker/VPN bridges come as 172.x; home Wi-Fi is usually 192.168.x, so list that first.
       .sort((a, b) => Number(b.startsWith('192.168.')) - Number(a.startsWith('192.168.'))),
   };
+});
+
+// The host's Spotify Client ID, kept by the server so it survives a browser switch (desktop). Only for the host
+// page on this device: guests on the Wi-Fi get 403.
+const CLIENT_ID = /^[0-9a-f]{32}$/;
+
+function hostDeviceOnly(req: FastifyRequest) {
+  if (!fromHostDevice(req.socket.remoteAddress, req.headers['x-forwarded-for'])) {
+    throw new HttpError(403, 'Only on the device that runs BeatVote');
+  }
+}
+
+app.get('/api/client-id', async (req) => {
+  hostDeviceOnly(req);
+  const { clientId } = readSettings();
+  return { clientId: clientId && CLIENT_ID.test(clientId) ? clientId : null };
+});
+
+app.post<{ Body: { clientId?: string } | undefined }>('/api/client-id', async (req) => {
+  hostDeviceOnly(req);
+  const clientId = req.body?.clientId?.trim().toLowerCase() ?? '';
+  if (!CLIENT_ID.test(clientId)) throw new HttpError(400, 'A Client ID has 32 characters from 0–9 and a–f');
+  writeSettings({ ...readSettings(), clientId });
+  return { ok: true };
+});
+
+// Player controls for the desktop app's tray. The player runs in the host page, so commands go there over the
+// session's WebSocket, and the page reports back what its player does. Only on this device, like the Client ID.
+const REMOTE_ACTIONS: RemoteAction[] = ['start', 'stop', 'pause', 'resume'];
+
+app.get('/api/remote', async (req) => {
+  hostDeviceOnly(req);
+  const s = activeHostSession();
+  return s ? { connected: true, ...s.remoteStatus() } : { connected: false };
+});
+
+app.post<{ Body: { action?: string } | undefined }>('/api/remote', async (req) => {
+  hostDeviceOnly(req);
+  const s = activeHostSession();
+  if (!s) throw new HttpError(409, 'The host page is not open');
+  const action = req.body?.action;
+  if (action === 'mute' || action === 'unmute') s.setMuted(action === 'mute');
+  else if (REMOTE_ACTIONS.includes(action as RemoteAction)) s.sendRemote(action as RemoteAction);
+  else throw new HttpError(400, 'Unknown action');
+  return { ok: true };
 });
 
 app.post<{ Body: { code?: string; hostKey?: string } | undefined }>('/api/sessions', async (req) => {
@@ -176,6 +223,19 @@ app.post<{ Params: { code: string }; Body: { hostKey: string; positionMs: number
   },
 );
 
+app.post<{ Params: { code: string }; Body: { hostKey: string; running: boolean; paused: boolean; canStart: boolean } }>(
+  '/api/sessions/:code/player',
+  async (req) => {
+    const { running, paused, canStart } = req.body;
+    hostSession(req.params.code, req.body.hostKey).reportHostPlayer({
+      running: running === true,
+      paused: paused === true,
+      canStart: canStart === true,
+    });
+    return { ok: true };
+  },
+);
+
 app.post<{ Params: { code: string; id: string }; Body: { hostKey: string; direction: 'up' | 'down' } }>(
   '/api/sessions/:code/wishes/:id/move',
   async (req) => {
@@ -207,6 +267,7 @@ if (webDir) {
     '.png': 'image/png',
     '.ico': 'image/x-icon',
     '.json': 'application/json',
+    '.txt': 'text/plain; charset=utf-8',
     '.woff2': 'font/woff2',
   };
   const isFile = (p: string) => stat(p).then((s) => s.isFile(), () => false);

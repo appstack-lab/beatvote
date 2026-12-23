@@ -44,7 +44,12 @@ export interface HistoryEntry {
   playedAt?: number;
   auto?: boolean;
   skipped?: boolean;
+  /** Who made the request (first voter: a guestId, or "host"); missing for DJ picks and older entries. */
+  requestedBy?: string;
 }
+
+/** Player commands from the desktop app's tray, carried out by the host page. */
+export type RemoteAction = 'start' | 'stop' | 'pause' | 'resume';
 
 export interface SessionState {
   code: string;
@@ -74,4 +79,6 @@ export interface SessionState {
   upNext: string | null;
   /** The host has arranged the requests by hand: they play in list order instead of by votes and genre. */
   manualOrder: boolean;
+  /** Latest tray command for the host page; `at` (server time) is unique per command. Not saved. */
+  remote: { action: RemoteAction; at: number } | null;
 }

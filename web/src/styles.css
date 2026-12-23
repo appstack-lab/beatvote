@@ -54,6 +54,8 @@ header button { white-space: nowrap; }
 .list li { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px; background: var(--card); border-radius: 10px; }
 .list li > span:first-child { flex: 1; min-width: 0; }
 small, .muted { color: var(--muted); }
+.legal { margin-top: 8px; font-size: 0.75rem; color: var(--muted); text-align: center; }
+.legal a { color: inherit; }
 .warn { color: var(--warn); margin: 0; }
 .center { text-align: center; padding: 24px; }
 .pill { padding: 2px 10px; border-radius: 999px; background: var(--card); border: 1px solid var(--muted); font-size: 0.85rem; white-space: nowrap; }
@@ -109,3 +111,10 @@ select { padding: 10px; border-radius: 10px; border: 1px solid var(--muted); bac
 .move button { padding: 4px 8px; }
 .pin + .volume { margin-top: 12px; }
 .checks { display: flex; flex-wrap: wrap; gap: 4px 20px; }
+/* Spotify link next to a song: Spotify's green icon, with a touch target big enough for phones. */
+a.spotify { display: inline-flex; flex: none; padding: 6px; margin: -6px 0; border-radius: 999px; color: #1db954; }
+a.spotify:hover { background: var(--bg); }
+.now-title { display: flex; align-items: flex-start; gap: 6px; }
+.now-title a.spotify { margin: -4px 0; }
+/* Guest page: the guest's own requests get a frame (inset, so the row doesn't change size). */
+.list li.mine { box-shadow: inset 0 0 0 2px var(--accent); }

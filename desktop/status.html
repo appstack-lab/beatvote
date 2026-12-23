@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'" />
+    <title>BeatVote</title>
+    <style>
+      :root { --bg: #12111a; --card: #1c1b29; --text: #f1f0f7; --muted: #9d9bb3; --accent: #8b5cf6; }
+      @media (prefers-color-scheme: light) {
+        :root { --bg: #f5f4fa; --card: #fff; --text: #1a1927; --muted: #6b6a80; }
+      }
+      body { margin: 0; padding: 20px; background: var(--bg); color: var(--text); font: 15px/1.45 system-ui, sans-serif; }
+      h1 { margin: 0 0 4px; font-size: 1.4rem; }
+      p { margin: 8px 0; }
+      .muted { color: var(--muted); }
+      code { display: block; padding: 6px 8px; background: var(--card); border-radius: 8px; word-break: break-all; }
+      a.button { display: inline-block; margin: 12px 0 4px; padding: 10px 16px; border-radius: 10px; background: var(--accent); color: #fff; text-decoration: none; }
+    </style>
+  </head>
+  <body>
+    <h1>BeatVote is running 🎧</h1>
+    <p class="muted">The host page opens in your browser (Chrome, Firefox or Edge).</p>
+    <a class="button" id="open" target="_blank">Open host page</a>
+    <p>Host (this computer):</p>
+    <code id="host"></code>
+    <p id="guests-label">Guests scan the QR code on the host page. They need to be on the same Wi-Fi.</p>
+    <p class="muted">
+      This computer stays awake while BeatVote runs. On a laptop, keep the lid open: closing it puts the
+      computer to sleep and stops the party. Tip: in “Play on”, pick the Spotify app on this computer.
+    </p>
+    <p class="muted">
+      Your desktop shows no tray icons, so BeatVote uses this window. Closing it stops the party.
+    </p>
+    <script>
+      const q = new URLSearchParams(location.search);
+      document.getElementById('host').textContent = q.get('host');
+      document.getElementById('open').href = q.get('host');
+    </script>
+  </body>
+</html>

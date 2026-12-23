@@ -3,8 +3,10 @@ import type { SessionState } from '../../../shared/src/types';
 import { api, watchSession } from '../api';
 import { isPinned, pinLabel } from '../../../shared/src/era';
 import { History, withYear } from '../History';
+import { LegalNotice } from '../LegalNotice';
 import { Search } from '../Search';
 import { NowPlaying, skipStatus } from '../NowPlaying';
+import { SpotifyLink } from '../SpotifyLink';
 import { estimatePosition } from '../Progress';
 import { VolumeSlider } from '../Volume';
 
@@ -106,23 +108,29 @@ export function Guest({ code }: { code: string }) {
         <p className="muted">The host picked {pinLabel(state.pin)}. Other requests wait until that changes.</p>
       )}
       <ul className="list">
-        {state?.wishes.map((w) => (
-          <li key={w.id}>
-            <span>
-              {w.track.name} <small>{withYear(w.track)}</small>
-            </span>
-            <button
-              className={w.voters.includes(me) ? 'ghost' : ''}
-              disabled={w.voters.includes(me)}
-              onClick={() => act(() => api.vote(code, me, w.id), 'Vote counted')}
-            >
-              {w.voters.length} 👍
-            </button>
-          </li>
-        ))}
+        {state?.wishes.map((w) => {
+          // The first voter made the request; those count towards the 3 open requests per guest.
+          const mine = w.voters[0] === me;
+          return (
+            <li key={w.id} className={mine ? 'mine' : undefined} title={mine ? 'Your request' : undefined}>
+              <span>
+                {w.track.name} <small>{withYear(w.track)}</small>
+              </span>
+              <SpotifyLink track={w.track} />
+              <button
+                className={w.voters.includes(me) ? 'ghost' : ''}
+                disabled={w.voters.includes(me)}
+                onClick={() => act(() => api.vote(code, me, w.id), 'Vote counted')}
+              >
+                {w.voters.length} 👍
+              </button>
+            </li>
+          );
+        })}
         {state?.wishes.length === 0 && <li className="muted">No requests yet, be the first!</li>}
       </ul>
-      {state && <History entries={state.history} />}
+      {state && <History entries={state.history} me={me} />}
+      <LegalNotice />
     </main>
   );
 }

@@ -4,6 +4,7 @@
   "workspaces": ["server", "web"],
   "scripts": {
     "dev": "npm run dev -w server & npm run dev -w web",
-    "test": "npm test -w server"
+    "test": "npm test -w server",
+    "desktop:start": "npm --prefix desktop start"
   }
 }

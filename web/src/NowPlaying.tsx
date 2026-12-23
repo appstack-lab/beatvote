@@ -3,6 +3,7 @@ import { currentPhaseLabel } from '../../shared/src/era';
 import type { SessionState } from '../../shared/src/types';
 import { withYear } from './History';
 import { Progress } from './Progress';
+import { SpotifyLink } from './SpotifyLink';
 
 /** "1/2 skip votes", or that the guests' skip is under way. */
 export function skipStatus(state: SessionState): string {
@@ -14,18 +15,20 @@ export function skipStatus(state: SessionState): string {
 
 /**
  * The current track as a framed card; `aside` (the skip button) sits on the right. `phase: false` leaves out the
- * genre/era line when the page shows it elsewhere.
+ * genre/era line when the page shows it elsewhere, `links: false` the Spotify link (party screen).
  */
 export function NowPlaying({
   state,
   progress,
   aside,
   phase = true,
+  links = true,
 }: {
   state: SessionState;
   progress: { positionMs: number; durationMs: number } | null;
   aside?: ReactNode;
   phase?: boolean;
+  links?: boolean;
 }) {
   const np = state.nowPlaying;
   if (!np) return null;
@@ -37,7 +40,10 @@ export function NowPlaying({
         </div>
       )}
       <div className="now-info">
-        <b>{np.track.name}</b>
+        <div className="now-title">
+          <b>{np.track.name}</b>
+          {links && <SpotifyLink track={np.track} />}
+        </div>
         <div>{withYear(np.track)}</div>
         {phase && <small>{currentPhaseLabel(state.pin, state.currentGenre, state.currentEra)}</small>}
         {progress && <Progress {...progress} />}

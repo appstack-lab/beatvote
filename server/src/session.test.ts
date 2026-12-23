@@ -335,6 +335,66 @@ describe('skip voting', () => {
   });
 });
 
+describe('duplicate requests', () => {
+  const single = { ...track('single'), name: 'Mr. Brightside', artistId: 'killers' };
+  const remaster = { ...track('remaster'), name: 'Mr. Brightside - Remastered 2019', artistId: 'killers' };
+
+  it('counts another version of a listed song as a vote, not as a second request', async () => {
+    const { createSession } = await restart();
+    const s = createSession(provider);
+    s.token = 'tok';
+    await s.addWish('g1', single);
+    await s.addWish('g2', remaster);
+    await s.addWish('host', { ...remaster, id: 'compilation' }, true);
+    expect(s.state().wishes).toMatchObject([{ track: { id: 'single' }, voters: ['g1', 'g2', 'host'] }]);
+  });
+
+  it('keeps one request when two guests ask for the song during the genre lookup', async () => {
+    const { createSession } = await restart();
+    let release = () => {};
+    const lookup = new Promise<void>((resolve) => (release = resolve));
+    const s = createSession({ ...provider, artistGenres: () => lookup.then(() => ['indie rock']) });
+    s.token = 'tok';
+    const both = Promise.all([s.addWish('g1', single), s.addWish('g2', remaster)]);
+    release();
+    await both;
+    expect(s.state().wishes).toHaveLength(1);
+    expect(s.state().wishes[0].voters).toEqual(['g1', 'g2']);
+  });
+
+  it('rejects another version of the song playing now, and ▶ uses up any version of a request', async () => {
+    const { createSession } = await restart();
+    const s = createSession(provider);
+    s.token = 'tok';
+    await s.addWish('g1', single);
+    await s.playTrack(remaster);
+    expect(s.state().wishes).toEqual([]);
+    await expect(s.addWish('g2', single)).rejects.toThrow('playing right now');
+  });
+});
+
+describe('history', () => {
+  it('remembers who requested a played song, whichever way it was played', async () => {
+    const { createSession } = await restart();
+    const s = createSession(provider);
+    s.token = 'tok';
+    await s.addWish('g1', track('a'));
+    await s.addWish('g2', track('a')); // a vote: g1 made the request
+    await s.addWish('g3', track('b'));
+    await s.addWish('host', track('c'), true);
+    await s.next();
+    s.playWish(s.state().wishes.find((w) => w.track.id === 'b')!.id);
+    await s.playTrack(track('c')); // ▶ from the search uses up the host's request
+    await s.playTrack(track('d')); // nobody asked for this one
+    expect(s.state().history.map((h) => [h.track.id, h.requestedBy])).toEqual([
+      ['a', 'g1'],
+      ['b', 'g3'],
+      ['c', 'host'],
+      ['d', undefined],
+    ]);
+  });
+});
+
 describe('host search', () => {
   it('lets the host queue more than 3 requests, guests not', async () => {
     const { createSession } = await restart();
@@ -432,6 +492,55 @@ describe('volume', () => {
     const after = await restart();
     after.restoreSessions(provider);
     expect(after.getSession(s.code).state()).toMatchObject({ volume: 30, guestVolume: false });
+  });
+});
+
+describe('tray remote', () => {
+  const player = { running: true, paused: false, canStart: false };
+
+  it('mutes to 0 and restores the previous volume', async () => {
+    const { createSession } = await restart();
+    const s = createSession(provider);
+    s.setVolume(35, true);
+    s.setMuted(true);
+    expect(s.state().volume).toBe(0);
+    s.setMuted(true); // muting twice keeps the volume to go back to
+    s.setMuted(false);
+    expect(s.state().volume).toBe(35);
+  });
+
+  it('unmutes a party muted by other means to the default volume', async () => {
+    const { createSession } = await restart();
+    const s = createSession(provider);
+    s.setVolume(0, true);
+    s.setMuted(false);
+    expect(s.state().volume).toBe(80);
+  });
+
+  it('passes commands on with a unique time each', async () => {
+    const { createSession } = await restart();
+    const s = createSession(provider);
+    expect(s.state().remote).toBeNull();
+    s.sendRemote('pause');
+    const first = s.state().remote!;
+    s.sendRemote('resume');
+    expect(first.action).toBe('pause');
+    expect(s.state().remote!.action).toBe('resume');
+    expect(s.state().remote!.at).toBeGreaterThan(first.at);
+  });
+
+  it('controls the party whose host page reported last, while it keeps reporting', async () => {
+    const { createSession, activeHostSession } = await restart();
+    const a = createSession(provider);
+    const b = createSession(provider);
+    expect(activeHostSession()).toBeNull();
+    a.reportHostPlayer(player, 1000);
+    b.reportHostPlayer({ ...player, paused: true }, 2000);
+    expect(activeHostSession(3000)).toBe(b);
+    expect(b.remoteStatus(3000)).toMatchObject({ running: true, paused: true, muted: false, track: null });
+    a.reportHostPlayer(player, 20_000);
+    expect(activeHostSession(21_000)).toBe(a);
+    expect(activeHostSession(60_000)).toBeNull();
   });
 });
 

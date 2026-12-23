@@ -16,6 +16,10 @@ const CONNECT_POLL_MS = 2000;
 const CONNECT_POLL_NEAR_END_MS = 500;
 /** Spotify Connect has no "ended" event; the next track starts this close to the end, before autoplay can kick in. */
 const CONNECT_END_MS = 1500;
+/** After a pause, how long the player may still report playing (Connect polls lag) before that means "resumed elsewhere". */
+const PAUSE_SETTLE_MS = 3000;
+/** Resuming the web player after a long pause can fail silently; if it isn't playing by then, the next track starts. */
+const RESUME_CHECK_MS = 4000;
 
 export type PlayerStatus = 'loading' | 'ready' | 'running' | 'waiting' | 'error';
 
@@ -58,6 +62,15 @@ export function usePlayer({ getToken, fetchNext, output, currentUri }: Options) 
   const [status, setStatus] = useState<PlayerStatus>('loading');
   const [error, setError] = useState<string | null>(null);
   const [progress, setProgress] = useState<{ positionMs: number; durationMs: number; paused: boolean } | null>(null);
+  // Paused by the host: the DJ stays on and the same track continues on resume (Stop ends the track instead).
+  const [paused, setPausedState] = useState(false);
+  const pausedRef = useRef(false);
+  const pausedAtRef = useRef(0);
+  const setPaused = (on: boolean) => {
+    pausedRef.current = on;
+    pausedAtRef.current = Date.now();
+    setPausedState(on);
+  };
   const playerRef = useRef<Spotify.Player | null>(null);
   const deviceRef = useRef('');
   const runningRef = useRef(false);
@@ -146,6 +159,7 @@ export function usePlayer({ getToken, fetchNext, output, currentUri }: Options) 
     pendingRef.current = null;
     if (retryRef.current) clearTimeout(retryRef.current);
     retryRef.current = null;
+    setPaused(false);
     setStatus('ready');
     setError(
       `${text} The DJ stopped after ${MAX_PROBLEMS} problems in a row, so Spotify doesn't block BeatVote for too ` +
@@ -194,6 +208,7 @@ export function usePlayer({ getToken, fetchNext, output, currentUri }: Options) 
       startedAtRef.current = Date.now();
       nextPollRef.current = Date.now() + CONNECT_POLL_MS;
       playedRef.current = false;
+      setPaused(false);
       setStatus('running');
       setError(null);
     } catch (e) {
@@ -237,6 +252,17 @@ export function usePlayer({ getToken, fetchNext, output, currentUri }: Options) 
       const connect = outputRef.current;
       const state = await readState().catch(() => null);
       if (!runningRef.current || advancingRef.current) return;
+      if (pausedRef.current) {
+        // Resumed outside BeatVote (the Spotify app, media keys): carry on as usual.
+        const settled = Date.now() - pausedAtRef.current > PAUSE_SETTLE_MS;
+        if (!settled || !state || state.paused || state.uri !== uriRef.current) {
+          if (state && state.uri === uriRef.current) {
+            setProgress({ positionMs: state.position, durationMs: state.duration, paused: true });
+          }
+          return;
+        }
+        setPaused(false);
+      }
       const sinceStart = Date.now() - startedAtRef.current;
       // Some devices never report a state for a track they can't play.
       if (!state) {
@@ -261,7 +287,11 @@ export function usePlayer({ getToken, fetchNext, output, currentUri }: Options) 
       }
       const ended =
         remaining < (connect ? CONNECT_END_MS : 700) ||
-        (state.paused && state.position === 0 && sinceStart > (connect ? 6000 : 3000));
+        (state.paused &&
+          state.position === 0 &&
+          sinceStart > (connect ? 6000 : 3000) &&
+          // Just resumed at 0:00: the player may report the pause a little longer.
+          Date.now() - pausedAtRef.current > PAUSE_SETTLE_MS);
       if (ended) failedOrNext();
     }, 400);
     // Ended before it really played: Spotify couldn't play it (e.g. its copy protection fails on this device).
@@ -306,6 +336,7 @@ export function usePlayer({ getToken, fetchNext, output, currentUri }: Options) 
   }, []);
 
   const start = useCallback(async () => {
+    setPaused(false);
     if (await adopt()) return;
     if (!outputRef.current) await playerRef.current?.activateElement(); // needed for browser autoplay rules
     runningRef.current = true;
@@ -314,6 +345,49 @@ export function usePlayer({ getToken, fetchNext, output, currentUri }: Options) 
   }, [playNext, adopt]);
 
   const skip = useCallback(() => void playNext(), [playNext]);
+
+  /** Pauses the track; the DJ stays on, and resume() continues the same track. */
+  const pause = useCallback(async () => {
+    // Not while a track is being started or retried: that track would start anyway.
+    if (!runningRef.current || pausedRef.current || advancingRef.current || retryRef.current) return;
+    setPaused(true);
+    const connect = outputRef.current;
+    try {
+      if (connect) {
+        const res = await spotify(`/me/player/pause?device_id=${connect}`, { method: 'PUT' });
+        if (!res.ok) throw new Error(`Pausing failed (${res.status})`);
+      } else {
+        await playerRef.current?.pause();
+      }
+    } catch (e) {
+      setPaused(false);
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }, []);
+
+  /** Continues the paused track; if that fails (e.g. Spotify dropped the player during a long pause), the next one. */
+  const resume = useCallback(async () => {
+    if (!runningRef.current || !pausedRef.current) return;
+    const connect = outputRef.current;
+    setPaused(false);
+    nextPollRef.current = 0;
+    try {
+      if (connect) {
+        const res = await spotify(`/me/player/play?device_id=${connect}`, { method: 'PUT' });
+        if (!res.ok) throw new Error(`Resuming failed (${res.status})`);
+        return;
+      }
+      await playerRef.current?.activateElement();
+      await playerRef.current?.resume();
+      setTimeout(async () => {
+        if (!runningRef.current || pausedRef.current || advancingRef.current) return;
+        const state = await playerRef.current?.getCurrentState();
+        if (!state || state.paused) void playNext();
+      }, RESUME_CHECK_MS);
+    } catch {
+      void playNext();
+    }
+  }, [playNext]);
 
   const setVolume = useCallback((volume: number) => {
     volumeRef.current = volume;
@@ -345,6 +419,7 @@ export function usePlayer({ getToken, fetchNext, output, currentUri }: Options) 
 
   const stop = useCallback(async () => {
     runningRef.current = false;
+    setPaused(false);
     pendingRef.current = null;
     if (retryRef.current) clearTimeout(retryRef.current);
     retryRef.current = null;
@@ -370,5 +445,19 @@ export function usePlayer({ getToken, fetchNext, output, currentUri }: Options) 
 
   // A Connect device doesn't need this page's player, so the DJ can start where the SDK is still loading or fails.
   const effective: PlayerStatus = output && (status === 'loading' || status === 'error') ? 'ready' : status;
-  return { status: effective, error, progress, start, stop, skip, playNow, setVolume, devices, adopt };
+  return {
+    status: effective,
+    error,
+    progress,
+    paused,
+    start,
+    stop,
+    pause,
+    resume,
+    skip,
+    playNow,
+    setVolume,
+    devices,
+    adopt,
+  };
 }

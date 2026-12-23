@@ -14,6 +14,9 @@ const post = <T>(path: string, body: unknown) => call<T>(path, { method: 'POST',
 
 export const api = {
   info: () => call<{ lanIps: string[] }>('/info'),
+  /** The server's copy of the host's Client ID; only answers the host page on the device running BeatVote. */
+  savedClientId: () => call<{ clientId: string | null }>('/client-id').then((r) => r.clientId),
+  saveClientId: (clientId: string) => post('/client-id', { clientId }),
   session: (code: string) => call<SessionState>(`/sessions/${code}`),
   /** Creates a session, or resumes `prev` (same code) if the server has lost it. */
   createSession: (prev?: { code: string; hostKey: string }) =>
@@ -41,6 +44,9 @@ export const api = {
     post<{ track: Track; genre: string } | null>(`/sessions/${code}/next`, { hostKey }),
   progress: (code: string, hostKey: string, positionMs: number, paused: boolean) =>
     post(`/sessions/${code}/progress`, { hostKey, positionMs, paused }),
+  /** What the host's player does, for the desktop app's tray menu. */
+  reportPlayer: (code: string, hostKey: string, player: { running: boolean; paused: boolean; canStart: boolean }) =>
+    post(`/sessions/${code}/player`, { hostKey, ...player }),
   playWish: (code: string, hostKey: string, id: string) =>
     post<{ track: Track; genre: string }>(`/sessions/${code}/wishes/${id}/play`, { hostKey }),
   moveWish: (code: string, hostKey: string, id: string, direction: 'up' | 'down') =>

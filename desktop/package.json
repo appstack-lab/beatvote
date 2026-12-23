@@ -1,0 +1,93 @@
+{
+  "name": "beatvote-desktop",
+  "version": "0.3.0",
+  "description": "BeatVote desktop app (Electron): runs the BeatVote server, opens the host page in the browser and sits in the tray.",
+  "author": {
+    "name": "BeatVote"
+  },
+  "homepage": "http://localhost:4173",
+  "license": "GPL-3.0-or-later",
+  "private": true,
+  "main": "main.js",
+  "type": "module",
+  "scripts": {
+    "start": "electron .",
+    "bundle:server": "node build-server.mjs",
+    "build": "npm run bundle:server && electron-builder --linux",
+    "build:mac": "npm run bundle:server && electron-builder --mac --x64 --arm64",
+    "build:win": "npm run bundle:server && electron-builder --win --x64"
+  },
+  "dependencies": {
+    "cors": "^2.8.6",
+    "express": "^5.3.0",
+    "http-proxy-middleware": "^3.0.7"
+  },
+  "devDependencies": {
+    "electron": "36.9.5",
+    "electron-builder": "25.1.8",
+    "esbuild": "0.28.2"
+  },
+  "build": {
+    "appId": "com.beatvote.app",
+    "productName": "BeatVote",
+    "icon": "icon.png",
+    "npmRebuild": false,
+    "files": [
+      "main.js",
+      "package.json",
+      "status.html",
+      "tray/**"
+    ],
+    "extraResources": [
+      {
+        "from": "server.mjs",
+        "to": "server.mjs"
+      },
+      {
+        "from": "../web/dist",
+        "to": "web/dist"
+      }
+    ],
+    "linux": {
+      "target": [
+        "AppImage"
+      ],
+      "category": "Network"
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "icon-win.ico"
+    },
+    "mac": {
+      "target": [
+        {
+          "target": "dir",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        }
+      ],
+      "identity": null,
+      "category": "public.app-category.music",
+      "minimumSystemVersion": "11.0"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "installerIcon": "icon-win.ico",
+      "uninstallerIcon": "icon-win.ico",
+      "shortcutName": "BeatVote",
+      "artifactName": "BeatVote-Setup-${version}.${ext}"
+    }
+  }
+}

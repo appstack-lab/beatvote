@@ -1,3 +1,5 @@
+import { api } from '../api';
+
 // Spotify Authorization Code flow with PKCE, entirely in the host's browser.
 // Each host uses their own Spotify developer app (client ID), see README.
 const SCOPES = [
@@ -26,8 +28,24 @@ export const isLoopbackIp = () => location.hostname === '127.0.0.1' || location.
 
 // Each host creates their own Spotify app on first start, nothing is built in. The host page always runs on
 // http://127.0.0.1:<port> (desktop and Android use 4173), so localStorage keeps the ID across restarts and updates.
+// The server keeps a copy, so on the desktop the ID also survives switching browsers or clearing browser data.
 export const getClientId = () => localStorage.getItem(LS.clientId) ?? '';
-export const setClientId = (id: string) => localStorage.setItem(LS.clientId, id.trim());
+export const setClientId = (id: string) => {
+  localStorage.setItem(LS.clientId, id.trim());
+  api.saveClientId(id.trim()).catch(() => {});
+};
+
+/** Fills an empty browser from the server's copy, or hands the browser's ID to the server. */
+export async function syncClientId(): Promise<string> {
+  const local = getClientId();
+  if (local) {
+    api.saveClientId(local).catch(() => {});
+    return local;
+  }
+  const saved = await api.savedClientId().catch(() => null);
+  if (saved) localStorage.setItem(LS.clientId, saved);
+  return saved ?? '';
+}
 
 export const loadTokens = (): Tokens | null => {
   try {

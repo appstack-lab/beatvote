@@ -5,8 +5,10 @@ import { api, watchSession } from '../api';
 import { currentPhaseLabel, DECADES, isPinned, matchesPin, phaseLabel, type Pin } from '../../../shared/src/era';
 import { GENRE_NAMES } from '../../../shared/src/genres';
 import { History, withYear } from '../History';
+import { SpotifyLink } from '../SpotifyLink';
 import { NowPlaying, skipStatus } from '../NowPlaying';
 import { Search } from '../Search';
+import { LegalNotice } from '../LegalNotice';
 import { VolumeSlider } from '../Volume';
 import {
   finishLogin,
@@ -18,6 +20,7 @@ import {
   refresh,
   setClientId,
   startLogin,
+  syncClientId,
   type Tokens,
 } from './spotifyAuth';
 import { isTv, NATIVE_VOLUME_EVENT, nativeVolume, setDarkBars } from './native';
@@ -156,7 +159,7 @@ function PartyScreen({
         <div className="col">
           <GuestLink code={state.code} />
           <p className="muted">Scan to request a song</p>
-          <NowPlaying state={state} progress={progress} phase={false} />
+          <NowPlaying state={state} progress={progress} phase={false} links={false} />
           {error && <p className="warn">{error}</p>}
         </div>
         <div className="col">
@@ -185,7 +188,7 @@ function PartyScreen({
             ))}
             {requests.length === 0 && <li className="muted">No other requests yet</li>}
           </ul>
-          <History entries={state.history} scroll />
+          <History entries={state.history} scroll links={false} />
         </div>
       </div>
     </main>
@@ -457,6 +460,7 @@ function Setup({ onLogin }: { onLogin: () => void }) {
       >
         Connect with Spotify
       </button>
+      <LegalNotice />
     </main>
   );
 }
@@ -610,6 +614,38 @@ function Console({ tokens, onLogout }: { tokens: Tokens; onLogout: () => void })
     startFocused.current = true;
     if (document.activeElement === document.body || document.activeElement === null) startButton.current.focus();
   }, [player.status, session]);
+  // The desktop app's tray shows what the player does and sends commands through the server. The report repeats, so
+  // the server notices when this page is closed.
+  useEffect(() => {
+    if (!session) return;
+    const report = () =>
+      api
+        .reportPlayer(session.code, session.hostKey, {
+          running: djRunning,
+          paused: player.paused,
+          canStart: player.status === 'ready',
+        })
+        .catch(() => undefined);
+    void report();
+    const timer = setInterval(report, 10_000);
+    return () => clearInterval(timer);
+  }, [session, djRunning, player.paused, player.status]);
+  // Commands from before this page loaded are not for it (e.g. a reload); each one runs once.
+  const lastRemote = useRef<number | null | undefined>(undefined);
+  useEffect(() => {
+    if (!state) return;
+    const cmd = state.remote;
+    if (lastRemote.current === undefined || cmd?.at === lastRemote.current || !cmd) {
+      lastRemote.current = cmd?.at ?? null;
+      return;
+    }
+    lastRemote.current = cmd.at;
+    if (state.serverTime - cmd.at > 10_000) return;
+    if (cmd.action === 'start' && player.status === 'ready') void player.start();
+    else if (cmd.action === 'stop' && djRunning) void player.stop();
+    else if (cmd.action === 'pause') void player.pause();
+    else if (cmd.action === 'resume') void player.resume();
+  }, [state?.remote]);
   // Guests voted the track away: move on, once per play (startedAt identifies it).
   const skippedPlay = useRef<number | null>(null);
   useEffect(() => {
@@ -693,15 +729,17 @@ function Console({ tokens, onLogout }: { tokens: Tokens; onLogout: () => void })
         <Title />
         <span className="row">
           {session && (
-            // Both labels take up space, so the button keeps its width when Start turns into Stop.
+            // All labels take up space, so the button keeps its width when Start turns into Stop or Resume.
+            // Pausing is a tray feature of the desktop app; while paused, this button resumes.
             <button
               ref={startButton}
               className="stack"
-              onClick={djRunning ? player.stop : player.start}
+              onClick={player.paused ? player.resume : djRunning ? player.stop : player.start}
               disabled={!djRunning && player.status !== 'ready'}
             >
               <span className={djRunning ? 'hidden' : undefined}>Start</span>
-              <span className={djRunning ? undefined : 'hidden'}>Stop</span>
+              <span className={djRunning && !player.paused ? undefined : 'hidden'}>Stop</span>
+              <span className={player.paused ? undefined : 'hidden'}>Resume</span>
             </button>
           )}
           {session && state && (
@@ -887,6 +925,7 @@ function Console({ tokens, onLogout }: { tokens: Tokens; onLogout: () => void })
                   <span>
                     {w.track.name} <small>{withYear(w.track)}</small>
                   </span>
+                  <SpotifyLink track={w.track} />
                   <span className="pill">{w.genre}</span>
                   {state && isPinned(state.pin) && !matchesPin(state.pin, w.genre, w.track.year) && (
                     <span className="pill muted" title="Doesn't match the genre/era you picked">
@@ -919,6 +958,7 @@ function Console({ tokens, onLogout }: { tokens: Tokens; onLogout: () => void })
           </div>
         </div>
       )}
+      <LegalNotice />
     </main>
   );
 }
@@ -935,6 +975,11 @@ export function Host() {
   }, []);
   const [busy, setBusy] = useState(location.pathname.startsWith('/callback'));
   const [error, setError] = useState<string | null>(null);
+  // The ID from the server's copy (e.g. another browser on the desktop); a new value remounts Setup with it.
+  const [clientId, setSyncedClientId] = useState(getClientId);
+  useEffect(() => {
+    void syncClientId().then(setSyncedClientId);
+  }, []);
 
   useEffect(() => {
     if (!location.pathname.startsWith('/callback')) return;
@@ -966,7 +1011,7 @@ export function Host() {
           }}
         />
       ) : (
-        <Setup onLogin={() => setBusy(true)} />
+        <Setup key={clientId} onLogin={() => setBusy(true)} />
       )}
     </>
   );
